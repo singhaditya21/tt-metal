@@ -1,0 +1,56 @@
+name: Compile check (PR 69746 touched ops)
+
+# Lives only on singhaditya21/tt-metal branch compile-check/gdn-kda, never in the upstream PR.
+on:
+  push:
+    branches: ["compile-check/**"]
+
+jobs:
+  compile:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 330
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo docker image prune --all --force || true
+          df -h /
+
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Install dependencies (repo script)
+        run: sudo ./install_dependencies.sh --no-distributed
+
+      - name: Configure (clang-20, unity builds off)
+        run: |
+          ./build_metal.sh --build-dir build --release --without-distributed --disable-profiler \
+            --disable-unity-builds --configure-only
+          df -h /
+
+      - name: Compile every object under the touched op directories
+        run: |
+          set -o pipefail
+          ninja -C build -t targets all \
+            | grep -E 'operations/experimental/(kda|gdn/gdn_spec_step)/.*\.(cpp|cxx)\.o:' \
+            | cut -d: -f1 | sort -u > targets.txt
+          echo "Objects to build: $(wc -l < targets.txt)"
+          cat targets.txt
+          test -s targets.txt
+          ninja -C build -k 0 $(cat targets.txt) 2>&1 | tee compile.log
+
+      - name: Summarize errors
+        if: always()
+        run: |
+          grep -nE 'error:|fatal error' compile.log | head -100 || echo "no compiler errors"
+          df -h /
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: compile-log
+          path: |
+            compile.log
+            targets.txt
